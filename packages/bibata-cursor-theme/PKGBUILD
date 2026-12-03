@@ -1,0 +1,70 @@
+# Maintainer: Marcos Barros <marcos.barros@xerlock.tech>
+# Upstream: https://github.com/ful1e5/Bibata_Cursor
+
+pkgname=bibata-cursor-theme
+pkgver=2.0.7
+pkgrel=1
+pkgdesc="Material Based Cursor Theme"
+arch=('any')
+url="https://github.com/ful1e5/Bibata_Cursor"
+license=('GPL-3.0-or-later')
+makedepends=('python-clickgen>=2.0.0')
+options=('!strip' '!debug')
+source=(
+  "${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz"
+  "${pkgname}-${pkgver}-bitmaps.zip::${url}/releases/download/v${pkgver}/bitmaps.zip"
+)
+noextract=("${pkgname}-${pkgver}-bitmaps.zip")
+sha256sums=(
+  '1f21e5cade53d668476f973bd8ec827882a0e32c38e0e766abf007f8b3b46313'
+  '87898034589777e77bfa610ed42e6663a6ba57bb91116d296f800199c1bb9183'
+)
+
+prepare() {
+  bsdtar -xpf "${pkgname}-${pkgver}-bitmaps.zip" -C "Bibata_Cursor-${pkgver}"
+  cd "Bibata_Cursor-${pkgver}"
+  rm -rf themes bin
+}
+
+build() {
+  cd "Bibata_Cursor-${pkgver}"
+
+  local _version="v${pkgver}"
+
+  _get_config_path() {
+    local key="${1}"
+    if [[ "${key}" == *"Right"* ]]; then
+      echo "configs/right"
+    else
+      echo "configs/normal"
+    fi
+  }
+
+  declare -A names=(
+    ["Bibata-Modern-Amber"]="Yellowish and rounded edge Bibata (${_version})."
+    ["Bibata-Modern-Amber-Right"]="Yellowish and rounded edge right-hand Bibata (${_version})."
+    ["Bibata-Modern-Classic"]="Black and rounded edge Bibata (${_version})."
+    ["Bibata-Modern-Classic-Right"]="Black and rounded edge right-hand Bibata (${_version})."
+    ["Bibata-Modern-Ice"]="White and rounded edge Bibata (${_version})."
+    ["Bibata-Modern-Ice-Right"]="White and rounded edge right-hand Bibata (${_version})."
+    ["Bibata-Original-Amber"]="Yellowish and sharp edge Bibata (${_version})."
+    ["Bibata-Original-Amber-Right"]="Yellowish and sharp edge right-hand Bibata (${_version})."
+    ["Bibata-Original-Classic"]="Black and sharp edge Bibata (${_version})."
+    ["Bibata-Original-Classic-Right"]="Black and sharp edge right-hand Bibata (${_version})."
+    ["Bibata-Original-Ice"]="White and sharp edge Bibata (${_version})."
+    ["Bibata-Original-Ice-Right"]="White and sharp edge right-hand Bibata (${_version})."
+  )
+
+  for key in "${!names[@]}"; do
+    local comment="${names[${key}]}"
+    local cfg_path
+    cfg_path="$(_get_config_path "${key}")"
+    ctgen "${cfg_path}/x.build.toml" -p x11 -d "bitmaps/${key}" -n "${key}" -c "${comment} XCursors"
+  done
+}
+
+package() {
+  cd "Bibata_Cursor-${pkgver}"
+  install -d "${pkgdir}/usr/share/icons"
+  cp -r themes/Bibata-* "${pkgdir}/usr/share/icons/"
+}

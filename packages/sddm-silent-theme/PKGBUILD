@@ -1,0 +1,35 @@
+# Maintainer: Marcos Barros <marcos.barros@xerlock.tech>
+# Upstream: https://github.com/uiriansan/SilentSDDM
+
+pkgname=sddm-silent-theme
+_upstreamname="SilentSDDM"
+pkgver=1.5.1
+pkgrel=1
+pkgdesc="Highly customizable SDDM theme"
+arch=('any')
+url="https://github.com/uiriansan/${_upstreamname}"
+license=('GPL-3.0-only')
+options=('!debug')
+depends=(
+  'sddm'
+  'qt6-svg'
+  'qt6-virtualkeyboard'
+  'qt6-multimedia-ffmpeg'
+  'qt6-declarative'
+  'qt6-imageformats'
+  'redhat-fonts'
+)
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('064946d9ea9419db8c984fc250a13ea006212529911f9e8359f8a99867a3eddd')
+_installdir="usr/share/sddm/themes/silent"
+backup=("${_installdir}/metadata.desktop")
+
+package() {
+  cd "${_upstreamname}-${pkgver}"
+  rm -rf install.sh .gitignore README.md LICENSE .github fonts ./*.nix ./flake.lock
+  install -d "${pkgdir}/${_installdir}"
+  cp -r ./* "${pkgdir}/${_installdir}"
+  find "${pkgdir}/${_installdir}" -type d -exec chmod 755 {} +
+  find "${pkgdir}/${_installdir}" -type f -exec chmod 644 {} +
+  chmod +x "${pkgdir}/${_installdir}/"*.sh 2>/dev/null || true
+}

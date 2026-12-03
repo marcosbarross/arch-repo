@@ -1,0 +1,41 @@
+# Maintainer: Marcos Barros <marcos.barros@xerlock.tech>
+# Upstream: https://github.com/mongodb/mongo-tools
+
+pkgname=mongodb-tools
+pkgver=100.20.1
+pkgrel=1
+pkgdesc="Import, export, and diagnostic tools for MongoDB"
+arch=('x86_64')
+url="https://github.com/mongodb/mongo-tools"
+license=('Apache-2.0' 'BSD-2-Clause' 'BSD-3-Clause' 'ISC' 'MIT' 'MPL-2.0')
+options=('!debug')
+depends=('glibc' 'krb5')
+makedepends=('go')
+conflicts=('mongodb-tools-bin')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
+sha256sums=('18de21d82915c912765abc4af809fff7b53505d395559defda6e1546e097b3e9')
+
+prepare() {
+  # Patch version check for release tarball (no .git directory)
+  sed -e "s/runCmd.*get-version.*/\"${pkgver}\", *new(error)/" \
+      -e "s/git\.SHA1(ctx)/\"release\", *new(error)/" \
+      -e "/github.com\/craiggwilson\/goke\/pkg\/git/d" \
+      -i "mongo-tools-${pkgver}/buildscript/build.go"
+}
+
+build() {
+  cd "mongo-tools-${pkgver}"
+
+  export CGO_CPPFLAGS="${CPPFLAGS}"
+  export CGO_CFLAGS="${CFLAGS}"
+  export CGO_CXXFLAGS="${CXXFLAGS}"
+  export CGO_LDFLAGS="${LDFLAGS}"
+  export GOFLAGS="-buildmode=pie -trimpath -ldflags=-linkmode=external -mod=readonly -modcacherw"
+
+  go run build.go build
+}
+
+package() {
+  install -Dm755 "mongo-tools-${pkgver}/bin/"* -t "${pkgdir}/usr/bin/"
+  install -Dm644 "mongo-tools-${pkgver}/THIRD-PARTY-NOTICES" -t "${pkgdir}/usr/share/licenses/${pkgname}/"
+}

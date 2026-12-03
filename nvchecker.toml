@@ -1,0 +1,87 @@
+# Unified nvchecker configuration for all packages in arch-repo.
+# Each section name MUST match the directory name under packages/<name>/.
+
+[__config__]
+oldver = "/tmp/nvchecker-old.json"
+newver = "/tmp/nvchecker-new.json"
+
+[globalprotect-openconnect]
+source = "github"
+github = "yuezk/GlobalProtect-openconnect"
+use_latest_release = true
+prefix = "v"
+
+[yay]
+source = "github"
+github = "Jguer/yay"
+use_latest_release = true
+prefix = "v"
+
+[mongodb-tools]
+source = "git"
+git = "https://github.com/mongodb/mongo-tools.git"
+include_regex = '100\.\d+\.\d+'
+
+[mongosh]
+source = "github"
+github = "mongodb-js/mongosh"
+use_latest_release = true
+prefix = "v"
+
+[nchat]
+source = "github"
+github = "d99kris/nchat"
+use_latest_release = true
+prefix = "v"
+
+[gnome-network-displays]
+source = "gitlab"
+host = "gitlab.gnome.org"
+gitlab = "GNOME/gnome-network-displays"
+use_max_tag = true
+include_regex = '\d+\.\d+\.\d+'
+
+[gtk2]
+source = "git"
+git = "https://gitlab.gnome.org/GNOME/gtk.git"
+include_regex = '2\.24\.\d+'
+
+[vagrant]
+source = "github"
+github = "hashicorp/vagrant"
+use_latest_release = true
+prefix = "v"
+
+[debtap]
+source = "github"
+github = "helixarch/debtap"
+use_latest_release = true
+
+[redhat-fonts]
+source = "github"
+github = "RedHatOfficial/RedHatFont"
+use_latest_release = true
+
+[sddm-silent-theme]
+source = "github"
+github = "uiriansan/SilentSDDM"
+use_latest_release = true
+prefix = "v"
+
+[python-clickgen]
+source = "github"
+github = "ful1e5/clickgen"
+use_latest_release = true
+prefix = "v"
+
+[bibata-cursor-theme]
+source = "github"
+github = "ful1e5/Bibata_Cursor"
+use_latest_release = true
+prefix = "v"
+
+[catppuccin-gtk-theme-mocha]
+source = "github"
+github = "catppuccin/gtk"
+use_latest_release = true
+prefix = "v"

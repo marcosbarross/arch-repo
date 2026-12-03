@@ -1,0 +1,51 @@
+# Maintainer: Marcos Barros <marcos.barros@xerlock.tech>
+# Upstream: https://github.com/d99kris/nchat
+
+pkgname=nchat
+pkgver=5.20.39
+pkgrel=1
+pkgdesc="Console-based chat client with support for Telegram, WhatsApp and Signal"
+arch=('x86_64')
+url="https://github.com/d99kris/nchat"
+license=('MIT')
+options=('!debug')
+depends=(
+  'file'
+  'ncurses'
+  'openssl'
+  'python'
+  'sqlite'
+  'zlib'
+)
+makedepends=(
+  'cmake'
+  'go'
+  'gperf'
+  'ninja'
+)
+conflicts=('nchat-bin')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('eb9161175247f357d4a931dc931838bff609a43b77aa4328946137333b2c57b4')
+
+build() {
+  export GOFLAGS="${GOFLAGS:-} -buildvcs=false"
+
+  local _cmake_options=(
+    -B build
+    -S "${pkgname}-${pkgver}"
+    -G Ninja
+    -DCMAKE_BUILD_TYPE=None
+    -DCMAKE_INSTALL_PREFIX='/usr'
+    -DCMAKE_INSTALL_LIBEXECDIR="lib/${pkgname}"
+    -DCMAKE_INSTALL_MANDIR='share/man'
+    -Wno-dev
+  )
+
+  cmake "${_cmake_options[@]}"
+  cmake --build build
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install build
+  install -Dm644 "${pkgname}-${pkgver}/LICENSE" -t "${pkgdir}/usr/share/licenses/${pkgname}/"
+}

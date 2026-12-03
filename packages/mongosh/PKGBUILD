@@ -1,0 +1,48 @@
+# Maintainer: Marcos Barros <marcos.barros@xerlock.tech>
+# Upstream: https://github.com/mongodb-js/mongosh
+
+pkgname=mongosh
+pkgver=2.14.3
+pkgrel=1
+pkgdesc="Rich Node.js REPL for interacting with MongoDB instances."
+arch=('x86_64')
+url="https://github.com/mongodb-js/mongosh"
+license=('Apache-2.0')
+options=('!debug')
+depends=('nodejs' 'krb5')
+makedepends=('npm' 'python' 'git')
+optdepends=('libmongocrypt: session encryption support')
+conflicts=('mongosh-bin')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('219d59fd4f032b80c356d57d97939ba49e7ad6ac91b24757e6adbf1142dbc71a')
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+
+  export HUSKY=0
+  export PUPPETEER_SKIP_DOWNLOAD=1
+
+  npm run bootstrap
+  npm run compile-cli
+  npm run webpack-build -w packages/cli-repl
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+
+  install -dm755 "${pkgdir}/usr/bin"
+  {
+    printf '#!/usr/bin/env node\n'
+    cat packages/cli-repl/dist/mongosh.js
+  } > "${pkgdir}/usr/bin/mongosh"
+  chmod 755 "${pkgdir}/usr/bin/mongosh"
+
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "THIRD_PARTY_NOTICES.md" "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES.md"
+  install -Dm644 "AUTHORS" "${pkgdir}/usr/share/doc/${pkgname}/AUTHORS"
+  if [ -d "docs" ]; then
+    cp -r "docs" "${pkgdir}/usr/share/doc/${pkgname}/"
+    find "${pkgdir}/usr/share/doc/${pkgname}/docs" -type d -exec chmod 755 {} +
+    find "${pkgdir}/usr/share/doc/${pkgname}/docs" -type f -exec chmod 644 {} +
+  fi
+}

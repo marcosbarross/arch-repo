@@ -1,0 +1,13 @@
+out/
+dist/
+*.pkg.tar.*
+*.db
+*.db.*
+*.files
+*.files.*
+*.sig
+*.sha256
+src/
+pkg/
+.DS_Store
+__pycache__/

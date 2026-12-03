@@ -1,0 +1,403 @@
+name: Build and Publish Arch Repository
+
+on:
+  schedule:
+    # Check all upstream releases every 6 hours
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: 'Optional comma-separated package names (empty = all packages)'
+        required: false
+        type: string
+        default: ''
+      force_rebuild:
+        description: 'Force rebuild of selected packages (increments pkgrel if already published)'
+        required: false
+        type: boolean
+        default: false
+      skip_upstream_check:
+        description: 'Skip nvchecker upstream lookup and build exact PKGBUILD versions'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: arch-repo-build-publish
+  cancel-in-progress: false
+
+env:
+  REPO_NAME: ${{ vars.REPO_NAME || 'arch-repo' }}
+  RELEASE_TAG: x86_64
+
+jobs:
+  plan:
+    name: Plan Package Builds
+    runs-on: ubuntu-latest
+    outputs:
+      stage1_matrix: ${{ steps.plan.outputs.stage1_matrix }}
+      stage2_matrix: ${{ steps.plan.outputs.stage2_matrix }}
+      has_stage1: ${{ steps.plan.outputs.has_stage1 }}
+      has_stage2: ${{ steps.plan.outputs.has_stage2 }}
+      has_any_build: ${{ steps.plan.outputs.has_any_build }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch existing release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "${RELEASE_TAG}" --json assets > /tmp/release-assets.json 2>/dev/null; then
+            echo "Found existing release '${RELEASE_TAG}'."
+          else
+            echo '{"assets": []}' > /tmp/release-assets.json
+            echo "Release '${RELEASE_TAG}' does not exist yet (initial run)."
+          fi
+
+      - name: Check upstream versions with nvchecker
+        if: ${{ inputs.skip_upstream_check != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check nvchecker
+
+          cat > /tmp/nvchecker-keyfile.toml <<EOF
+          [keys]
+          github = "${GH_TOKEN}"
+          EOF
+          chmod 600 /tmp/nvchecker-keyfile.toml
+
+          # Do not fail the entire plan if a single upstream is temporarily unreachable
+          nvchecker -c nvchecker.toml -k /tmp/nvchecker-keyfile.toml || true
+          if [ ! -f /tmp/nvchecker-new.json ]; then
+            echo '{"version": 2, "data": {}}' > /tmp/nvchecker-new.json
+          fi
+
+      - name: Compute incremental build plan
+        id: plan
+        env:
+          PACKAGES_FILTER: ${{ inputs.packages }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild || 'false' }}
+          SKIP_UPSTREAM_CHECK: ${{ inputs.skip_upstream_check || 'false' }}
+          RELEASE_ASSETS_JSON: /tmp/release-assets.json
+          NVCHECKER_RESULTS_JSON: /tmp/nvchecker-new.json
+        run: |
+          set -euo pipefail
+          python3 scripts/detect-updates.py
+
+  build-stage1:
+    name: Build ${{ matrix.item.pkg }} (${{ matrix.item.pkgver }}-${{ matrix.item.pkgrel }})
+    needs: plan
+    if: needs.plan.outputs.has_stage1 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJson(needs.plan.outputs.stage1_matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner (for large builds)
+        if: contains(fromJson('["nchat","mongosh","globalprotect-openconnect","gtk2"]'), matrix.item.pkg)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Build package inside Arch Linux container
+        env:
+          PKG_NAME: ${{ matrix.item.pkg }}
+          PKGVER: ${{ matrix.item.pkgver }}
+          PKGREL: ${{ matrix.item.pkgrel }}
+          UPDATE_SUMS: ${{ matrix.item.update_sums }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/workspace:ro" \
+            -v "${GITHUB_WORKSPACE}/out:/out" \
+            -e PKG_NAME="${PKG_NAME}" \
+            -e PKGVER="${PKGVER}" \
+            -e PKGREL="${PKGREL}" \
+            -e UPDATE_SUMS="${UPDATE_SUMS}" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e PACKAGER="${{ vars.PACKAGER || format('{0} <{0}@users.noreply.github.com>', github.repository_owner) }}" \
+            archlinux:base-devel \
+            bash /workspace/scripts/build-package.sh
+
+      - name: Upload built package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: built-pkg-${{ matrix.item.pkg }}
+          path: out/
+          retention-days: 3
+
+  build-stage2:
+    name: Build ${{ matrix.item.pkg }} (${{ matrix.item.pkgver }}-${{ matrix.item.pkgrel }}) [stage 2]
+    needs: [plan, build-stage1]
+    if: always() && needs.plan.outputs.has_stage2 == 'true' && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJson(needs.plan.outputs.stage2_matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download stage-1 built packages (for internal dependencies)
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: built-pkg-*
+          path: stage1-artifacts
+          merge-multiple: false
+
+      - name: Prepare local dependency directory
+        run: |
+          set -euo pipefail
+          mkdir -p local-deps
+          if [ -d stage1-artifacts ]; then
+            find stage1-artifacts -type f -name '*.pkg.tar.*' ! -name '*.sig' -exec cp -a {} local-deps/ \;
+          fi
+          ls -lh local-deps
+
+      - name: Build package inside Arch Linux container
+        env:
+          PKG_NAME: ${{ matrix.item.pkg }}
+          PKGVER: ${{ matrix.item.pkgver }}
+          PKGREL: ${{ matrix.item.pkgrel }}
+          UPDATE_SUMS: ${{ matrix.item.update_sums }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/workspace:ro" \
+            -v "${GITHUB_WORKSPACE}/local-deps:/local-deps:ro" \
+            -v "${GITHUB_WORKSPACE}/out:/out" \
+            -e PKG_NAME="${PKG_NAME}" \
+            -e PKGVER="${PKGVER}" \
+            -e PKGREL="${PKGREL}" \
+            -e UPDATE_SUMS="${UPDATE_SUMS}" \
+            -e EXISTING_REPO_NAME="${REPO_NAME}" \
+            -e EXISTING_REPO_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e PACKAGER="${{ vars.PACKAGER || format('{0} <{0}@users.noreply.github.com>', github.repository_owner) }}" \
+            archlinux:base-devel \
+            bash /workspace/scripts/build-package.sh
+
+      - name: Upload built package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: built-pkg-${{ matrix.item.pkg }}
+          path: out/
+          retention-days: 3
+
+  publish:
+    name: Publish Pacman Repo & Update PKGBUILDs
+    needs: [plan, build-stage1, build-stage2]
+    if: always() && needs.plan.outputs.has_any_build == 'true' && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all built package artifacts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: built-pkg-*
+          path: built-artifacts
+          merge-multiple: false
+
+      - name: Merge newly built packages with existing release packages
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p repo-pkgs new-pkgs existing-pkgs
+
+          # Collect newly built packages
+          mapfile -t META_FILES < <(find built-artifacts -type f -name 'meta.json' 2>/dev/null | sort)
+          if [ "${#META_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: Zero packages built successfully; aborting publish." >&2
+            exit 1
+          fi
+
+          declare -A NEW_PKGNAMES=()
+          UPDATED_LIST=()
+
+          for meta in "${META_FILES[@]}"; do
+            dir="$(dirname "${meta}")"
+            pkg="$(jq -r '.pkg' "${meta}")"
+            pkgname="$(jq -r '.pkgname' "${meta}")"
+            pkgver="$(jq -r '.pkgver' "${meta}")"
+            pkgrel="$(jq -r '.pkgrel' "${meta}")"
+            filename="$(jq -r '.filename' "${meta}")"
+
+            NEW_PKGNAMES["${pkgname}"]=1
+            UPDATED_LIST+=("${pkg}=${pkgver}-${pkgrel}")
+
+            cp -a "${dir}/${filename}" "new-pkgs/${filename}"
+            cp -a "${dir}/${filename}" "repo-pkgs/${filename}"
+            cp -a "${dir}/PKGBUILD" "packages/${pkg}/PKGBUILD"
+          done
+
+          # Download existing .pkg.tar.* (and .sig) from rolling release for packages NOT rebuilt
+          STALE_ASSETS=()
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release download "${RELEASE_TAG}" \
+              --dir existing-pkgs \
+              --pattern '*.pkg.tar.*' \
+              --clobber || true
+
+            for f in existing-pkgs/*.pkg.tar.*; do
+              [ -e "${f}" ] || continue
+              base="$(basename "${f}")"
+              # Skip .sig here; handle alongside its package
+              [[ "${base}" == *.sig ]] && continue
+
+              # Extract pkgname from filename: <pkgname>-<ver>-<rel>-<arch>.pkg.tar.*
+              base_pkgname="$(python3 -c 'import re, sys; m = re.match(r"^(.+)-[^-]+-[^-]+-[^-]+\.pkg\.tar\.[^.]+$", sys.argv[1]); print(m.group(1) if m else "")' "${base}")"
+
+              if [ -n "${base_pkgname}" ] && [ -n "${NEW_PKGNAMES[${base_pkgname}]+x}" ]; then
+                if [ ! -f "new-pkgs/${base}" ]; then
+                  STALE_ASSETS+=("${base}")
+                  if [ -f "existing-pkgs/${base}.sig" ]; then
+                    STALE_ASSETS+=("${base}.sig")
+                  fi
+                fi
+              else
+                # Keep existing package (not rebuilt in this run, or failed rebuild)
+                cp -a "${f}" "repo-pkgs/${base}"
+                if [ -f "existing-pkgs/${base}.sig" ]; then
+                  cp -a "existing-pkgs/${base}.sig" "repo-pkgs/${base}.sig"
+                fi
+              fi
+            done
+          fi
+
+          printf '%s\n' "${STALE_ASSETS[@]:-}" | sed '/^$/d' > /tmp/stale-assets.txt
+          echo "updated_summary=${UPDATED_LIST[*]}" >> "${GITHUB_OUTPUT}"
+          echo "==> Newly built: ${UPDATED_LIST[*]}"
+          echo "==> Active packages in repo:"
+          ls -lh repo-pkgs/
+
+      - name: Generate pacman database, signatures, and status page
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/workspace:ro" \
+            -v "${GITHUB_WORKSPACE}/repo-pkgs:/repo-pkgs:ro" \
+            -v "${GITHUB_WORKSPACE}/new-pkgs:/new-pkgs:ro" \
+            -v "${GITHUB_WORKSPACE}/out:/out" \
+            -e REPO_NAME="${REPO_NAME}" \
+            -e RELEASE_TAG="${RELEASE_TAG}" \
+            -e GITHUB_REPOSITORY="${GITHUB_REPOSITORY}" \
+            -e GITHUB_REPOSITORY_OWNER="${GITHUB_REPOSITORY_OWNER}" \
+            -e GPG_PRIVATE_KEY="${GPG_PRIVATE_KEY}" \
+            -e GPG_PASSPHRASE="${GPG_PASSPHRASE}" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            archlinux:base-devel \
+            bash /workspace/scripts/publish-repo.sh
+
+      - name: Publish packages and database to GitHub Release (${{ env.RELEASE_TAG }})
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES=$(cat <<EOF
+          Rolling Arch Linux \`x86_64\` pacman repository built automatically from upstream source via GitHub Actions.
+
+          ### Configure \`/etc/pacman.conf\`
+          \`\`\`ini
+          [${REPO_NAME}]
+          SigLevel = Optional TrustAll
+          Server = https://github.com/${GITHUB_REPOSITORY}/releases/download/\$arch
+          \`\`\`
+
+          *(If GPG signing is enabled, import \`pubkey.asc\` and switch to \`SigLevel = Required DatabaseOptional\`.)*
+          EOF
+          )
+
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" \
+              --title "Arch Linux x86_64 Repository (${REPO_NAME})" \
+              --notes "${NOTES}"
+          fi
+
+          # Upload new packages + refreshed pacman database and SHA256SUMS first (atomic swap for pacman)
+          gh release upload "${RELEASE_TAG}" out/release/* --clobber
+
+          # Delete superseded old package versions after the new DB is live
+          if [ -s /tmp/stale-assets.txt ]; then
+            while IFS= read -r stale; do
+              [ -n "${stale}" ] || continue
+              echo "Deleting superseded release asset: ${stale}"
+              gh release delete-asset "${RELEASE_TAG}" "${stale}" --yes || true
+            done < /tmp/stale-assets.txt
+          fi
+
+      - name: Commit updated PKGBUILDs to main
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git diff --quiet packages/; then
+            git add packages/*/PKGBUILD
+            git commit -m "chore: update packages (${{ steps.merge.outputs.updated_summary }})"
+            git push origin HEAD:main
+          else
+            echo "No PKGBUILD changes to commit."
+          fi
+
+      - name: Setup GitHub Pages
+        continue-on-error: true
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages status dashboard artifact
+        continue-on-error: true
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: out/site
+
+      - name: Report if any package build failed
+        if: needs.build-stage1.result == 'failure' || needs.build-stage2.result == 'failure'
+        run: |
+          echo "::error::One or more packages failed to build. Healthy packages were still published; check the failed build job logs above."
+          exit 1
+
+  deploy-pages:
+    name: Deploy Status Dashboard to GitHub Pages
+    needs: [publish]
+    if: success()
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
