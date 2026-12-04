@@ -210,6 +210,8 @@ jobs:
     needs: [plan, build-stage1, build-stage2]
     if: always() && needs.plan.outputs.has_any_build == 'true' && needs.plan.result == 'success'
     runs-on: ubuntu-latest
+    outputs:
+      pages_ready: ${{ steps.pages.outcome == 'success' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -373,11 +375,14 @@ jobs:
           fi
 
       - name: Setup GitHub Pages
+        id: pages
         continue-on-error: true
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Upload GitHub Pages status dashboard artifact
-        continue-on-error: true
+        if: steps.pages.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: out/site
@@ -391,8 +396,7 @@ jobs:
   deploy-pages:
     name: Deploy Status Dashboard to GitHub Pages
     needs: [publish]
-    if: success()
-    continue-on-error: true
+    if: success() && needs.publish.outputs.pages_ready == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
